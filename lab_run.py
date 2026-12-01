@@ -13,10 +13,17 @@ every figure that shows a number of the whole group then shows the same
 number without them, dashed (compute's A["rest"]), the summary sets the two
 side by side, and the results go to <selection>_without-<ids>/.
 
+The rules of config.LAB_RULES (lab.RULES) take out, the same way, whoever
+falls on the wrong side of one; the folder keeps its name, since a
+selection's results are those of the rules in force. rules.csv holds each
+participant's measures and the rules that took them out, and the summary
+names each rule's catch. A rule set to None is off.
+
 Writes under config.LAB_RESULTS_DIR/<selection>/ -- `pool`, or the batch
 names joined by `+`:
   summary.md                  the numbers to read first, also printed
   participants.csv            one row per participant
+  rules.csv                   lab.rule_measures, and the rules that took each participant out
   trial_relations.csv         lab.trial_relations
   conditional_agreement.csv   lab.conditional_agreement
   subset_contrasts.csv        lab.subset_contrasts
@@ -40,7 +47,10 @@ is a gated participant and a hollow one is not. A noise ceiling is drawn
 from its lower bound (R_LOO, a triangle pointing down) to its upper bound
 (one pointing up): figures 4, 5, 6 and 15. Figure 13 gathers the five
 panels a one-page summary needs (TAKEAWAY_PANELS: each draws on an axes it is
-given, so a write-up can also place them one by one).
+given, so a write-up can also place them one by one). Figure 16 is the end
+questionnaire's fixed-choice answers (lab.load_debrief), for the runs that
+had one: what each participant said the rating relied on, beside what the
+ratings followed.
 """
 
 import textwrap
@@ -86,7 +96,7 @@ RELATION_LABELS = {
     "dot response time": "response time to the colour change", "missed a change": "a colour change was missed",
     "own rating": "the rating given", "rating extremity": "the rating's distance from mid-scale",
     # the letters' count question
-    "target count": "how many of the two letters were the target", "letter response time": "response time to the count question",
+    "target count": "target letters on the trial (0 to 2)", "letter response time": "response time to the count question",
     "wrong count": "the count was wrong",
 }
 PARTICIPANT_X = {
@@ -105,7 +115,7 @@ TASK_MEASURES = {
 CONDITION_TITLES = {
     "block": "block", "colour changes": "colour changes on the trial", "dot task": "dot task on the trial",
     "last change in": "last colour change fell in", "rating speed": "speed of the rating (own thirds)",
-    "target count": "how many of the two letters were the target", "letter task": "count question on the trial",
+    "target count": "target letters on the trial", "letter task": "count question on the trial",
     "letters": "the two letters", "own rating": "the rating given",
 }
 LOAD_SENTENCE = {lab.DOT: ("number of colour changes", "the pairs both saw with a change"),
@@ -237,7 +247,7 @@ def _compute(run_dirs: list[Path], pilot: dict, R: pd.DataFrame, T: pd.DataFrame
         f"{task.correct} (block 1)": block1.clean, "r with consensus (block 1)": block1.consensus,
         "practice gated": A["gated"], "practice iterations": A["practice"].groupby("participant").size(),
         "practice attention (first)": first.attention, "practice rating (first)": first.rating,
-    }).join(lab.load_surprise(run_dirs))
+    }).join(lab.load_surprise(run_dirs)).join(lab.load_debrief(run_dirs))
     # -- does anything but the pair move the rating: the dot, the trial before, the order of the two images
     A["letter_trials"] = lab.pilot_letter_trials(pilot)
     A["rating_shifts"] = lab.rating_shifts(T, refs)
@@ -369,6 +379,12 @@ def fig_agreement(A):
                 a.text(j, i, ("same\nrater" if roomy else "·") if same else f"{corr[i, j]:.2f}".replace("0.", ".").replace("-", "−"), ha="center",
                        va="center", fontsize=7 if same else 9.5 - 0.4 * max(0, len(pids) - 4), color=FAINT if same else INK)
         a.set_xticks(range(len(pids)), pids), a.set_yticks(range(len(pids)), pids)
+        for k in (pids.index(p) for p in A["without"]):  # whoever is also taken out: that rater's row and column, outlined
+            for corner, width, height in (((-0.5, k - 0.5), len(pids), 1), ((k - 0.5, -0.5), 1, len(pids))):
+                a.add_patch(Rectangle(corner, width, height, fill=False, ec=INK, lw=0.8, ls=DASH, clip_on=False))
+        if A["rest"]:
+            whole, others = (f"{x:.2f}".replace("0.", ".") for x in (A["rbar"]["lab"], A["rest"]["rbar"]["lab"]))
+            a.set_xlabel(f"mean r {whole}; {_without(A)} (outlined): {others}")
     else:
         a.set_xticks([]), a.set_yticks([])
         a.set_xlabel(f"{len(pids)} raters; darker = higher r (white: {0:.0f}, darkest: .45+)")
@@ -466,14 +482,17 @@ def fig_raters(A):
     ax.scatter([], [], marker="^", s=28, color=MUTED, label="its upper noise ceiling")
     handles, names = ax.get_legend_handles_labels()
     key = sorted(range(len(names)), key=lambda k: "without" in names[k])  # the group without: last
-    ax.legend([handles[k] for k in key], [names[k] for k in key], loc="upper left", fontsize=6.8, handlelength=1.6, labelspacing=0.3, borderpad=0.2)
+    ax.legend([handles[k] for k in key], [names[k] for k in key], loc="upper left", fontsize=6.8, handlelength=1.6, labelspacing=0.3, borderpad=0.2,
+              ncol=2 if A["rest"] else 1, columnspacing=1.4)
     if A["n"] <= MAX_LABELLED:
         lab_r = A["cons"]["lab"]
-        for p, x in zip(lab_r.index, _spread(lab_r.to_numpy(), 0.035)):
+        gap = 0.035 if max(map(len, lab_r.index)) <= 2 else 0.05  # "S12" is wider than "S9"
+        for p, x in zip(lab_r.index, _spread(lab_r.to_numpy(), gap)):
             ax.annotate(p, (lab_r[p], 0), xytext=(x, -0.42), ha="center", va="top", fontsize=7.5,
                         arrowprops=dict(arrowstyle="-", color=FAINT, lw=0.5, shrinkA=0, shrinkB=3))
     ax.set_yticks(list(order.values()), ["No-Letters raters", "Letters raters", _group_phrase(A)])
-    ax.set_ylim(-0.85, 2.66), ax.set_xlim(-0.1, 0.95), ax.grid(axis="y", visible=False)
+    # a fourth key entry (the group without) would reach the Letters row's dots: the key then stands in two columns above the rows
+    ax.set_ylim(-0.85, 3.7 if A["rest"] else 2.66), ax.set_xlim(-0.1, 0.95), ax.grid(axis="y", visible=False)
     ax.set_xlabel("r with the No-Letters pilot's mean rating of each pair (its own raters: mean of the others)")
     ax.set_title("b  Each rater against the No-Letters consensus", pad=4)
     return fig
@@ -610,15 +629,19 @@ def fig_conditions(A):
         ax.set_xticks(x, [str(v) for v in wide.index]), ax.set_xlim(-0.4, len(wide) - 0.6), ax.set_xlabel(xlabel)
         ax.set_title(f"{letter}  by {condition}"), ax.axhline(0, color="#9a9a9a", lw=0.7), ax.grid(axis="x", visible=False)
     ax = axes.flat[5]
-    d = cond[(cond.condition == "rating speed") & cond.reference.str.startswith("model ")]
+    hollow = dict(ls="none", marker="o", ms=4, mfc="white", mec=INK, mew=0.9, zorder=4)  # the group without: no line of its own beside three
     for lv, style in zip(A["levels"], ("-", "--", ":", "-.")):
-        m = d[d.reference == f"model {lv}"].groupby("level", sort=False).r.mean().reindex(list(lab.SPEEDS))
-        ax.plot(range(len(m)), m, style, marker="o", color=INK, lw=1.6, ms=4.5, label=level_label(lv))
+        by_speed = [d[(d.condition == "rating speed") & (d.reference == f"model {lv}")].groupby("level", sort=False).r.mean().reindex(list(lab.SPEEDS))
+                    for d in (cond, *([rest] if rest is not None else []))]
+        ax.plot(range(len(lab.SPEEDS)), by_speed[0], style, marker="o", color=INK, lw=1.6, ms=4.5, label=level_label(lv))
+        if rest is not None:
+            ax.plot(range(len(lab.SPEEDS)), by_speed[1], **hollow)
     ax.set_xticks(range(len(lab.SPEEDS)), lab.SPEEDS), ax.set_xlim(-0.4, len(lab.SPEEDS) - 0.6), ax.set_xlabel("speed of the rating (own thirds)")
     ax.set_title("f  ResNet, by speed"), ax.axhline(0, color="#9a9a9a", lw=0.7), ax.grid(axis="x", visible=False)
     ax.legend(loc="upper right", handlelength=2.2, fontsize=7, title="mean over raters", title_fontsize=7)
     axes[0, 0].set_ylabel("r with the pilot's consensus"), axes[1, 0].set_ylabel("r with the pilot's consensus")
-    axes[1, 2].text(0.03, 0.04, "r with the ResNet", transform=axes[1, 2].transAxes, fontsize=7, color=MUTED)
+    axes[1, 2].text(0.03, 0.04, "r with the ResNet" + (f"\nhollow: {_without(A)}" if rest is not None else ""), transform=axes[1, 2].transAxes,
+                    fontsize=7, color=MUTED)
     axes[0, 0].plot([], [], "-o", color=C["lab"], lw=1.0, ms=3.5, label="one rater")
     axes[0, 0].plot([], [], "-o", color=INK, lw=2, ms=5, label="mean")
     axes[0, 0].legend(loc="lower left", handlelength=1.5, fontsize=7, ncol=2)
@@ -703,9 +726,14 @@ def _draw_clean_course(a, A, name_participants=True):
         if members:
             wide = blocks[blocks.participant.isin(members)].pivot(index="block", columns="participant", values="clean")
             a.plot(n_iter + wide.index - 1, wide.mean(axis=1), style, color=INK, lw=1.8, zorder=4, label=name)
+            kept = [p for p in members if p not in A["without"]]
+            if kept and len(kept) < len(members):  # that mean without whoever is also taken out
+                a.plot(n_iter + wide.index - 1, wide[kept].mean(axis=1), **REST_LINE)
     if name_participants and A["n"] <= MAX_LABELLED:
         last = blocks[blocks.block == n_blocks].set_index("participant").clean.reindex(pids)
-        for p, y in zip(pids, _spread(last.to_numpy(), 0.062)):
+        ys = np.array(_spread(last.to_numpy(), 0.062))
+        ys -= max(0.0, ys.max() - 1.07)  # many names near the top: the column moves down, not up into the title
+        for p, y in zip(pids, ys):
             a.annotate(p, (n_iter + n_blocks - 1, last[p]), xytext=(n_iter + n_blocks - 0.62, y), fontsize=6.8, va="center",
                        arrowprops=dict(arrowstyle="-", color=FAINT, lw=0.5, shrinkA=0, shrinkB=3))
     a.plot([-0.45, n_iter - 0.5], [config.LAB_PRACTICE_MINIMUM["attention"]] * 2, color=MUTED, lw=0.9, ls=(0, (4, 2)))
@@ -768,9 +796,9 @@ def fig_practice(A):
     a.plot([], [], color=MUTED, lw=0.9, ls=(0, (4, 2)), label="the gate's minimum")
     if A["rest"]:
         named = ", ".join(A["without"])
-        a.plot([], [], color=INK, lw=1.3, ls=DASH, label=f"c: mean {_without(A)}")
+        a.plot([], [], **REST_LINE, label=f"a, c: mean {_without(A)}")
         a.plot([], [], ls="none", marker="o", ms=7, mfc="none", mec=INK, mew=0.7, label=f"c: a pair with {named}")
-    fig.legend(*a.get_legend_handles_labels(), loc="lower center", ncol=5, handlelength=2.0, columnspacing=1.3, fontsize=7.0)
+    fig.legend(*a.get_legend_handles_labels(), loc="lower center", ncol=4 if A["rest"] else 5, handlelength=2.0, columnspacing=1.3, fontsize=7.0)
     return fig
 
 
@@ -785,9 +813,9 @@ def fig_groups(A):
     fig.subplots_adjust(left=0.345, right=right, top=1 - (0.44 if rest else 0.3) / H, bottom=(0.86 if rest else 0.72) / H)
     step = 0.2 * (0.70 - 0.345) / (right - 0.345)  # one column of numbers, in widths of the axes
     columns = [1.04 + k * step for k in range(5 if rest else 3)]
-    if contrasts.empty:  # a blank panel would read as no difference
-        ax.text(0.5, 0.5, "every participant of this selection had the same kind of practice:\nnothing to compare",
-                transform=ax.transAxes, ha="center", va="center", fontsize=8, color=MUTED)
+    if contrasts.empty:  # blank columns would read as no difference
+        ax.text(columns[0], 0.5, "every participant\nof this selection\nhad the same kind\nof practice:\nnothing to compare",
+                transform=ax.transAxes, ha="left", va="center", fontsize=8, color=MUTED)
     batches = A["participants"]["batch"]
     Z = (M - M.mean()) / M.std()
     for k, measure in enumerate(rows):
@@ -811,9 +839,9 @@ def fig_groups(A):
                 texts += [f"{rest_contrasts.loc[measure, 'without']:.2f}", f"{rest_contrasts.loc[measure, 'p']:.3f}"]
             for x, text in zip(columns, texts):
                 ax.text(x, y, text, transform=ax.get_yaxis_transform(), va="center", ha="left", fontsize=7.2)
-    for x, text in zip(columns, ("gated", "not", "p", "not", "p")):
+    for x, text in zip(columns, ("gated", "not", "p", "not", "p") if len(contrasts) else ()):
         ax.text(x, len(rows) - 0.42, text, transform=ax.get_yaxis_transform(), va="bottom", ha="left", fontsize=7.2, fontweight="bold")
-    if rest:
+    if rest and len(contrasts):
         ax.text(columns[3], len(rows) + 0.2, _without(A), transform=ax.get_yaxis_transform(), va="bottom", ha="left", fontsize=7.2, fontweight="bold")
         ax.plot([columns[3], columns[4] + 0.75 * step], [len(rows) + 0.13] * 2, transform=ax.get_yaxis_transform(), color=INK, lw=0.6, clip_on=False)
     ax.axvline(0, color="#9a9a9a", lw=0.8)
@@ -961,7 +989,11 @@ def fig_ceilings(A):
         a.scatter([2 + dx], [value], marker=marker, s=44, color=C["lab"], edgecolor="white", linewidth=0.8, zorder=3)
         if rest:
             a.scatter([3 + dx], [rest["ceiling"]["lab"][column].mean()], marker=marker, s=40, facecolor="white", edgecolor=C["lab"], linewidth=1.1, zorder=3)
-    names += [_group_phrase(A), *([f"{_without(A)}\n({rest['n']})"] if rest else [])]
+    lab_name = _group_phrase(A)
+    if rest and len(lab_name) + len(_without(A)) > 21:  # "the lab's 10" beside "without S13": too long to stand side by side
+        lab_name = "\n".join(lab_name.rsplit(" ", 1))
+    without = _without(A) if len(A["without"]) < 2 else "without\n" + ", ".join(A["without"])  # two names or more: a line of their own
+    names += [lab_name, *([f"{without}\n({rest['n']})"] if rest else [])]
     a.set_xticks(range(len(names)), names), a.set_xlim(-0.55, len(names) - 0.45), a.set_ylim(0, 1), a.grid(axis="x", visible=False)
     a.set_ylabel("r of a rater with the group's mean rating"), a.set_title("a  The noise ceiling")
     x = np.arange(len(levels))
@@ -995,6 +1027,59 @@ def fig_ceilings(A):
     return fig
 
 
+def fig_debrief(A):
+    """The end questionnaire (lab.load_debrief). a: each 1-5 answer, a dot per participant, by question; b, c: what
+    a participant said the rating relied on against what the ratings followed."""
+    table, rest = A["participants"], A["rest"]
+    scales = [c for c in (*lab.DEBRIEF_SCALES.values(), "task difficulty", "rating difficulty") if c in table and table[c].notna().any()]
+    fig, (a, b, c) = plt.subplots(1, 3, figsize=(WIDTH, 2.95), gridspec_kw=dict(width_ratios=[1.05, 1, 1], wspace=0.62, left=0.27, right=0.985,
+                                                                                top=0.89, bottom=0.2))
+    if not scales:  # blank panels would read as answers nobody gave
+        for ax in (b, c):
+            ax.set_axis_off()
+        a.set_axis_off()
+        fig.text(0.5, 0.5, "no end questionnaire in these runs", ha="center", va="center", fontsize=8, color=MUTED)
+        return fig
+    answered = table[scales].dropna(how="all")
+    names = {"task difficulty": f"how hard: the {A['task'].noun}", "rating difficulty": "how hard: the rating"}
+    for k, column in enumerate(scales):
+        y = len(scales) - 1 - k
+        counts = answered[column].value_counts()
+        step = min(0.11, 0.8 / counts.max())
+        for value, m in counts.items():  # the participants who gave this answer, side by side
+            a.scatter(value + (np.arange(m) - (m - 1) / 2) * step, np.full(m, y), s=17, color=C["lab"], edgecolor="white", linewidth=0.5, zorder=3)
+        _tick(a, answered[column].mean(), y, 0.3)
+        if rest and column in rest["participants"]:
+            _tick(a, rest["participants"][column].mean(), y, 0.3, ls=DASH, lw=1.2)
+    a.set_yticks(range(len(scales)), [names.get(c, c) for c in reversed(scales)])
+    a.set_ylim(-0.95, len(scales) - 0.4), a.set_xlim(0.5, 5.5), a.set_xticks(range(1, 6)), a.grid(axis="y", visible=False)
+    a.set_xlabel("answer, from 1 (not at all)\nto 5 (very much)"), a.set_title("a  What they said")
+    a.plot([], [], ls="none", marker="|", ms=9, mew=1.6, color=INK, label="mean")
+    if rest:
+        a.plot([], [], color=INK, lw=1.2, ls=DASH, label=f"mean {_without(A)}")
+    # with the group without, the key grows to the left, under the questions' names, and never into the next panel
+    where = dict(loc="lower right", bbox_to_anchor=(1.03, -0.03)) if rest else dict(loc="lower left", bbox_to_anchor=(-0.03, -0.03))
+    a.legend(fontsize=6.8, handlelength=1.4, borderpad=0.1, ncol=2, columnspacing=1.0, **where)
+    for ax, letter, (x, y), ylabel in ((b, "b", ("relied on colours", "r with colour similarity"), "r with colour similarity"),
+                                       (c, "c", ("relied on meaning", "r with consensus"), "r with the pilot's consensus")):
+        d = table[[x, y]].dropna()
+        ax.scatter(d[x], d[y], s=40, color=C["lab"], edgecolor="white", linewidth=0.8, zorder=3)
+        out = d.index.isin(A["without"])
+        ax.scatter(d[x][out], d[y][out], s=95, facecolor="none", edgecolor=INK, linewidth=0.7, zorder=3.5)
+        ax.set_xlim(0.4, 5.9), ax.set_xticks(range(1, 6)), ax.margins(y=0.14), ax.axhline(0, color="#9a9a9a", lw=0.7)
+        if len(d) <= MAX_LABELLED:  # names to the right of the points; those who gave one answer are moved apart in height
+            gap = 0.085 * np.diff(ax.get_ylim())[0]
+            for value, same in d.groupby(x):
+                for p, at in zip(same.index, _spread(same[y].to_numpy(), gap)):
+                    # to the left where the next answer's points would sit under the name
+                    left = ((d[x] == value + 1) & ((d[y] - at).abs() < gap)).any()
+                    ax.annotate(p, (value, same.loc[p, y]), xytext=(value + (-0.32 if left else 0.32), at), fontsize=6.5, color=MUTED,
+                                va="center", ha="right" if left else "left",
+                                arrowprops=dict(arrowstyle="-", color=FAINT, lw=0.5, shrinkA=0, shrinkB=3))
+        ax.set_xlabel(f"what they said:\n{x}"), ax.set_ylabel(ylabel), ax.set_title(f"{letter}  {x.split()[-1].capitalize()}")
+    return fig
+
+
 def fig_takeaways(A):
     titles = {"agreement": "a  How much two raters agree", "camps": "b  What each rater follows", "pairs": "c  Two raters' r, by practice",
               "shift": "d  Mean rating, by the second task", "dot": f"e  {CLEAN_TITLE[A['task'].name]}",
@@ -1015,7 +1100,7 @@ FIGURES = {
     "5_model": fig_model, "6_projection": fig_projection, "7_trial_relations": fig_trial_relations,
     "8_conditions": fig_conditions, "9_response_times": fig_response_times, "10_participants": fig_participants,
     "11_practice": fig_practice, "12_groups": fig_groups, "13_takeaways": fig_takeaways, "14_rating_shifts": fig_rating_shifts,
-    "15_ceilings": fig_ceilings,
+    "15_ceilings": fig_ceilings, "16_debrief": fig_debrief,
 }
 
 
@@ -1057,15 +1142,53 @@ def _summary_without(A: dict) -> list[str]:
             *((f"  as a share of the lower ceiling, {level_label(lv)}", lambda X, lv=lv: X["share"]["lab"][lv]) for lv in levels),
             *((f"ResNet: {level_label(c.higher)} minus {level_label(c.lower)}", lambda X, k=k: X["contrasts"].difference[k])
               for k, c in enumerate(A["contrasts"].itertuples()))]
+    width = max(14, len(_without(A)) + 2)  # two names or more: a heading longer than the column was
     out = [f"## W{_without(A)[1:]} (N = {B['n']}): the same numbers for the others",
-           f"{'':<50}{'all ' + str(A['n']):>8}{_without(A):>14}"]
-    out += [f"{name:<50}{f(A):>8.2f}{f(B):>14.2f}" for name, f in rows]
+           f"{'':<50}{'all ' + str(A['n']):>8}{_without(A):>{width}}"]
+    out += [f"{name:<50}{f(A):>8.2f}{f(B):>{width}.2f}" for name, f in rows]
     if len(B["group_contrasts"]):
         ga, gb = A["group_agreement"], B["group_agreement"]
         out += ["- two raters' r, " + ", ".join(f"{kind} {gb['mean'][kind]:.2f} (all: {ga['mean'][kind]:.2f})" for kind in gb["mean"].index)
                 + f"; same group against one of each: p = {gb['p_between']:.3f} (all: {ga['p_between']:.3f})",
                 f"- gated practice against the rest, {_without(A)}:",
                 B["group_contrasts"].round(3).to_string(index=False)]
+    return out
+
+
+# The summary's sentence for each rule of config.LAB_RULES, its bound filled in.
+RULE_SENTENCES = {
+    "counts": "at least {} of the main task's counts right",
+    "scale": "at least {} of the ratings off the scale's two ends",
+    "letters": "at most {} points higher, on average, under the same letter on both images",
+    "gaze": "at least {} of the trials with fixation verified, over the recordings the tracker trusts",
+    "unseen": "at least {} of the counts right, over the recordings the tracker does not trust",
+    "note": "nothing recorded in the experimenter's item on deviations and malfunctions",
+}
+
+
+def _summary_rules(A: dict) -> list[str]:
+    """The summary's lines on config.LAB_RULES: each rule that judges this task, with whom it took out (and their
+    measure) or, taking out nobody, the participant nearest its bound, and how many it could judge when not all; then
+    the rules switched off, those the task has nothing for, and everyone the rules took out."""
+    M, rules, task = A["rule_measures"], A["rules"], A["task"]
+    out = ["## Rules for leaving a participant out (config.LAB_RULES; every measure in rules.csv)"]
+    for rule, caught in A["dropped_by"].items():
+        column, side = lab.RULES[rule]
+        values = M[column].dropna()
+        line = f"- {rule}: " + RULE_SENTENCES[rule].format(f"{rules[rule]:g}") + ": "
+        if caught:
+            line += ", ".join(caught if side == "nothing" else (f"{p} ({M.loc[p, column]:.2f})" for p in caught))
+        elif side == "nothing" or values.empty:
+            line += "nobody"
+        else:
+            nearest = values.idxmin() if side == "least" else values.idxmax()
+            line += f"nobody ({'lowest' if side == 'least' else 'highest'} {nearest}, {values[nearest]:.2f})"
+        out.append(line + (f"; {len(values)} of {len(M)} judged" if len(values) < len(M) else ""))
+    off = [rule for rule, bound in rules.items() if bound is None or bound is False]
+    unread = [rule for rule in rules if rule not in off and rule not in task.rules]
+    out += [f"- off: {', '.join(off)}"] * bool(off) + [f"- not read for the {task.noun}: {', '.join(unread)}"] * bool(unread)
+    by_rules = [p for p in A["pids"] if any(p in caught for caught in A["dropped_by"].values())]
+    out.append("- taken out by the rules: " + (f"{', '.join(by_rules)} (the group without them is scored below)" if by_rules else "nobody"))
     return out
 
 
@@ -1077,6 +1200,8 @@ def summary(A: dict, selection: str) -> str:
     out = [f"# Lab ratings: {selection} (N = {n}, {len(A['batches'])} batch{'es' if len(A['batches']) > 1 else ''})", "",
            "batch                                    N   mean r between two raters"]
     out += [f"{b:<40} {A['batch_sizes'][b]:<3} {r(A['batch_rbar'][b]) if A['batch_sizes'][b] > 1 else 'one rater'}" for b in A["batches"]]
+    if "rule_measures" in A:  # run()'s, not compute()'s alone
+        out += ["", *_summary_rules(A)]
 
     out += ["", "## Agreement between raters",
             f"- mean r between two raters: {r(A['rbar']['lab'])} (95% over image pairs {r(A['rbar_ci'][0])} to {r(A['rbar_ci'][1])}; "
@@ -1112,12 +1237,25 @@ def summary(A: dict, selection: str) -> str:
     out += ["", f"## Practice (attention / rating per iteration; a gated practice repeats below {minimum['attention']} attention, "
             f"and one marked * also below {minimum['rating']} rating)"]
     out += [f"{p:<5}{A['participants'].loc[p, 'serial']:<5}{('gated*' if held[p] else 'gated') if gated[p] else 'not gated':<11}"
-            + "   ".join(f"{row.attention:.2f} / {row.rating:.2f}" for row in practice[practice.participant == p].itertuples())
+            + "   ".join(f"{row.attention:.2f} / " + ("--" if np.isnan(row.rating) else f"{row.rating:.2f}")
+                         for row in practice[practice.participant == p].itertuples())
             for p in A["pids"]]
     if "picked the altered image" in A["participants"]:
         t201 = A["participants"][["said noticed", "picked the altered image"]].dropna()
         out += ["", "## Trial 201", f"- said they noticed something: {int(t201['said noticed'].sum())} of {len(t201)}; picked the altered "
                 f"image out of four: {int(t201['picked the altered image'].sum())} of {len(t201)}"]
+        if "trial 201 arm" in A["participants"]:  # the runs that split the trial by serial
+            arms = A["participants"].dropna(subset=["trial 201 arm"]).groupby("trial 201 arm")["said noticed"].agg(["sum", "size"])
+            out += ["- said they noticed, by the trial's arm: " + ", ".join(f"{arm} {int(row['sum'])} of {int(row['size'])}" for arm, row in arms.iterrows())]
+    scales = [c for c in (*lab.DEBRIEF_SCALES.values(), "task difficulty", "rating difficulty") if c in A["participants"]]
+    if scales:
+        table = A["participants"].dropna(subset=scales, how="all")
+        out += ["", f"## The end questionnaire ({len(table)} of {n} answered; scales 1 to 5: how many gave each answer)",
+                f"{'':<30}{'mean':>6}   " + "  ".join(f"{k:>2}" for k in range(1, 6))]
+        out += [f"{c:<30}{table[c].mean():>6.1f}   " + "  ".join(f"{int((table[c] == k).sum()):>2}" for k in range(1, 6)) for c in scales]
+        out += ["- attended more to: " + ", ".join(f"{answer} {k}" for answer, k in table["attended more to"].value_counts().items())
+                + "".join(f"; {c}: {int(table[c].sum())} of {int(table[c].notna().sum())}"
+                          for c in ("said the rating changed", "said something was unusual"))]
     if len(A["group_contrasts"]):
         ga, n_with = A["group_agreement"], int(gated.sum())
         kinds = ga["pairs"].kind.value_counts()
@@ -1150,7 +1288,8 @@ def summary(A: dict, selection: str) -> str:
 
     hidden = ("trials", "rating sd", "batch", "serial", "age", "gender", "dominant_hand", "dominant_eye", "practice gated",
               "practice attention (first)", "practice rating (first)", f"{A['task'].correct} (block 1)", "r with consensus (block 1)",
-              "said noticed", "noticed when told", "picked the altered image")
+              "said noticed", "noticed when told", "picked the altered image", "trial 201 arm", *lab.DEBRIEF_SCALES.values(),
+              *lab.DEBRIEF_CHOICES.values())
     consistent = consistent_relations(A)
     out += ["", "## Participants (every column: participants.csv)",
             A["participants"].drop(columns=[c for c in hidden if c in A["participants"]]).round(2).to_string(),
@@ -1161,23 +1300,44 @@ def summary(A: dict, selection: str) -> str:
     return "\n".join(out)
 
 
+def rules_table(A: dict) -> pd.DataFrame:
+    """rules.csv: lab.rule_measures per participant, and the rules that took each one out (empty for none)."""
+    table = A["rule_measures"].copy()
+    table["taken out by"] = ["; ".join(rule for rule, caught in A["dropped_by"].items() if p in caught) for p in table.index]
+    table.index.name = "participant"
+    return table
+
+
 def run(batches: list[str] | None = None, task: str | None = None, without: list[str] | None = None) -> dict:
     """The run type's entry point: compute, write the summary, tables and figures, print the summary.
 
     `task` (lab.TASKS) picks the participants who did that second task; it is needed only when the selected batches
     hold more than one, and then the results folder carries its name, so that one task's results never overwrite
     another's. `without` (participant ids) also scores the group without them (compute): the tables stay the whole
-    group's, the figures and the summary show both, and the results go to a folder that names who was taken out."""
+    group's, the figures and the summary show both, and the results go to a folder that names who was taken out.
+    The rules of config.LAB_RULES (lab.rule_measures, lab.dropped_by) take out, beside them, whoever falls on the
+    wrong side of one: scored without in the same way, written to rules.csv and named in the summary, with the
+    folder's name left as it is."""
     selection = "+".join(batches) if batches else "pool"
     runs = lab.find_runs(batches, task)
     if len(set(lab.run_tasks(batches).values())) > 1:
         selection += f"_{task}"
     if without:
         selection += "_without-" + "-".join(without)
-    A = compute(runs, without or ())
+    named = list(without or ())
+    ratings, trials = lab.load_runs(runs, lab.load_pilot()["pair_index"])
+    measures = lab.rule_measures(ratings, trials, runs)
+    dropped = lab.dropped_by(measures, lab.task_of(trials))
+    by_rules = [p for p in ratings.columns if p not in named and any(p in caught for caught in dropped.values())]
+    if by_rules and len(set(ratings.columns) - set(named) - set(by_rules)) < 2:
+        raise ValueError(f"the rules take out {', '.join(by_rules)}{', beside ' + ', '.join(named) if named else ''}, which "
+                         f"leaves fewer than two participants to score: switch a rule off (config.LAB_RULES)")
+    A = compute(runs, named + by_rules)
+    A["rule_measures"], A["dropped_by"], A["rules"] = measures, dropped, dict(config.LAB_RULES)
     out = config.LAB_RESULTS_DIR / selection
     out.mkdir(parents=True, exist_ok=True)
     A["participants"].to_csv(out / "participants.csv")
+    rules_table(A).to_csv(out / "rules.csv")
     A["rating_shifts"].to_csv(out / "rating_shifts.csv", index=False)
     A["letter_shift"].to_frame().T.to_csv(out / "rating_shifts.csv", index=False, header=False, mode="a")
     for name in ("trial_relations", "conditional", "subset_contrasts", "response_times", "practice", "blocks", "group_contrasts",

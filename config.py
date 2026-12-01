@@ -327,6 +327,36 @@ LAB_TRIALS_PER_BLOCK = 40
 # practice table's `rating_criterion` says which iterations were held to it.
 LAB_PRACTICE_MINIMUM = {"attention": 0.75, "rating": 0.75}
 
+# Rules for leaving a lab participant out (the letters-count companion's
+# "Who stays in"; its proposed bounds, adopted 2026-12-01). Each bounds one
+# per-participant measure (lab.rule_measures; lab.RULES says which side of the
+# bound passes). Whoever is on the wrong side of a rule that is on is taken out
+# beside the whole group, as `--without` takes participants out by hand: the
+# figures draw the others dashed, the summary names each rule's catch, and
+# rules.csv holds every measure. A rule whose measure the task lacks
+# (lab.Task.rules: the dot has no count and no letters) judges nobody. None
+# switches a rule off; 0 would not, since under "letters" it would take out
+# anyone who rated the same letter higher at all.
+LAB_RULES = {
+    "counts": 0.85,  # at least this share of the main task's counts right
+    "scale": 0.02,   # at least this share of the ratings off the scale's two ends
+    "letters": 2.5,  # at most this many points higher, on average, under the same letter on both images
+    "gaze": 0.80,    # at least this share of trials with fixation verified, over the recordings the tracker trusts
+    "unseen": 0.90,  # at least this share of counts right, over the trials of the recordings it does not trust
+    "note": True,    # out when the experimenter's item q10 records a deviation or a malfunction
+}
+# The gaze rules read the eye-tracking screening of the selected task's
+# participants: eyetracker_analysis's `python main.py --pool <LAB_RUNS_DIR>
+# --task <task>`, which writes pool_<runs folder>_<task>/ in here.
+LAB_GAZE_SCREENING_DIR = PROJECT_ROOT.parent / "eyetracker_analysis_results"
+# A recording is trusted when it passes the screening's two rules on the
+# tracker itself: the drift check before it within the fixation radius, and at
+# least this share of its clicks with the gaze on the button clicked.
+LAB_CLICK_TEST_MINIMUM = 0.5
+# Trials a gaze rule needs on its side (trusted, or not) to judge a
+# participant at all: a block's worth.
+LAB_RULE_JUDGED_FROM = 40
+
 # Written by the lab run type; created on first use. `data/` holds the caches
 # shared by every selection of batches (embeddings, distance vectors).
 LAB_RESULTS_DIR = PROJECT_ROOT.parent / "lab_analysis_results"

@@ -9,8 +9,8 @@ adds what lab data needs before and beyond that:
 
   - loading: run folders (one per participant, in batch folders under
     config.LAB_RUNS_DIR) -> ratings (pair_id x participant), a per-trial
-    table and a per-participant table, plus each run's practice scores and
-    its trial 201. The lab randomizes which of a pair's two images comes
+    table and a per-participant table, plus each run's practice scores, its
+    trial 201 and its end questionnaire's fixed-choice answers. The lab randomizes which of a pair's two images comes
     first, so pairs are matched unordered. A participant is S<k>, counted
     over every batch (participant_ids), not the lab PC's P<serial>.
   - the model on the lab's own pixels (config.LAB_LEVEL_DIRS), through
@@ -30,6 +30,9 @@ adds what lab data needs before and beyond that:
   - biases: whether the dot task moves the rating itself (rating_shifts,
     with the pilot's letter effect as yardstick), whether a rating leans on
     the one before it, and whether the order of a pair's two images matters.
+  - rules for leaving a participant out (config.LAB_RULES, RULES): what each
+    reads per participant (rule_measures; the gaze rules read the eye-tracking
+    screening's tables, gaze_by_trial) and whom each takes out (dropped_by).
 
 The web pilot is the yardstick throughout, read from the caches `python
 run.py` leaves in config.DATA_DIR.
@@ -100,6 +103,15 @@ PARTICIPANT_RELATIONS = [
     ("r with colour similarity", "r with consensus"),
 ]
 
+# What a participant said in the end questionnaire, against what that participant's ratings did (participant_relations,
+# where the run had the questionnaire: load_debrief). Picked while looking at the first ten who filled it in
+# (2026-11-29), so leads there and tests fixed in advance from the next batch on.
+DEBRIEF_RELATIONS = [
+    ("relied on colours", "r with colour similarity"), ("relied on meaning", "r with consensus"),
+    ("relied on meaning", "r with model (Full)"), ("task difficulty", "letter answers right"),
+    ("task difficulty", "clean dot trials"), ("rating difficulty", "r with the others"),
+]
+
 # ----------------------------------------------------------------------------- the second task
 
 DOT, LETTER_COUNT = "colour-change", "letters-count"
@@ -137,6 +149,7 @@ class Task:
     load_names: dict              # its values, named
     unshifted: Callable           # trials -> the trials free of what rating_shifts' first contrast singles out
     response_time_by: tuple       # response_times' third breakdown: (its name, the trials column, the name of a missing value)
+    rules: tuple                  # the rules of config.LAB_RULES its trials can be judged by (RULES)
 
 
 TASKS = {
@@ -147,8 +160,9 @@ TASKS = {
             "changes caught": g["hits"].sum() / g["changes"].sum(), "stray presses": g["false_alarms"].sum(),
             "clean dot trials": g["clean"].mean(), "median dot rt": g["dot_rt"].median()},
         correct="clean dot trials", load="changes", load_names={0: "no change", 1: "one change", 2: "two changes"},
-        unshifted=lambda t: t["changes"] > 0, response_time_by=("last change in", "last_change", "none")),
-    # The letters, asked how many of a pair's two were the block's target letter (prepared 2026-11-25; no run yet).
+        unshifted=lambda t: t["changes"] > 0, response_time_by=("last change in", "last_change", "none"),
+        rules=("scale", "gaze", "note")),  # the count's two rules and the letters' have nothing to read here
+    # The letters, asked how many of a pair's two were the block's target letter (prepared 2026-11-25; first run 2026-11-29).
     # Its first rating shift is the pilot's own, which the count question is there to remove: the same letter on
     # both images against different letters (LETTER_SHIFT is its yardstick). "On both vs on neither" then compares
     # the two kinds of same-letter trial, which differ only in the answer, 2 or 0.
@@ -174,8 +188,9 @@ TASKS = {
         add_columns=_letter_columns,
         participant_columns=lambda g: {"letter answers right": g["clean"].mean(), "median letter rt": g["letter_rt"].median()},
         correct="letter answers right", load="count_true",
-        load_names={0: "target on neither", 1: "target on one", 2: "target on both"},
-        unshifted=lambda t: ~t["letters_match"].astype(bool), response_time_by=("target count", "count_true", "none")),
+        load_names={0: "no target", 1: "one target", 2: "two targets"},
+        unshifted=lambda t: ~t["letters_match"].astype(bool), response_time_by=("target count", "count_true", "none"),
+        rules=("counts", "scale", "letters", "gaze", "unseen", "note")),
 }
 
 
@@ -355,8 +370,8 @@ LABEL_KEYS = ["batch", "serial"]  # how the experimenter's labels file names a r
 
 def load_participants(run_dirs: list[Path]) -> pd.DataFrame:
     """One row per participant: batch, serial, the dialog's fields, and the experimenter's labels where a
-    config.LAB_PARTICIPANT_LABELS file gives any. The file's `notes` are never read in: free text that may name the
-    participant, and since 2026-11-26 also the end questionnaire's answers (`notes.debrief`), which no analysis here uses yet.
+    config.LAB_PARTICIPANT_LABELS file gives any. The file's `notes` are never read in here: free text that may name
+    the participant. Since 2026-11-26 they also hold the end questionnaire, whose fixed-choice answers load_debrief reads.
     """
     pid, rows = participant_ids(), []
     for run in run_dirs:
@@ -449,7 +464,10 @@ def load_practice(run_dirs: list[Path]) -> tuple[pd.DataFrame, pd.Series]:
 
 def load_surprise(run_dirs: list[Path]) -> pd.DataFrame:
     """Trial 201 per participant: `said noticed` (yes to any of its three questions), `noticed when told` and
-    `picked the altered image` (the 4-AFC). The typed elaborations are not read in. Rows only for runs with the file."""
+    `picked the altered image` (the 4-AFC). The typed elaborations are not read in. Rows only for runs with the file.
+
+    Where the experiment split the trial by serial (under the letters: "positive", the block's target letter on the
+    altered image; "negative", on neither image) there is also `trial 201 arm`; a run without the split adds none."""
     pid, rows = participant_ids(), {}
     for run in run_dirs:
         for path in run.glob("*_surprise_trial_#*.json"):
@@ -457,7 +475,217 @@ def load_surprise(run_dirs: list[Path]) -> pd.DataFrame:
             rows[pid[run]] = {"said noticed": any(s.get(f"q{k}_noticed") for k in (1, 2, 3)),
                               "noticed when told": s.get("noticed_when_told"),
                               "picked the altered image": s.get("identification_correct")}
+            if s.get("split_arm"):
+                rows[pid[run]]["trial 201 arm"] = s["split_arm"]
     return pd.DataFrame.from_dict(rows, orient="index")
+
+
+# The end questionnaire's four "how much did you rely on ..." scales: the file's key -> the table's column.
+DEBRIEF_SCALES = {"colors": "relied on colours", "shapes_and_layout": "relied on shapes and layout", "objects": "relied on objects",
+                  "meaning_or_scene_type": "relied on meaning"}
+# Its other fixed-choice answers.
+DEBRIEF_CHOICES = {"q4_overlay_task_difficulty": "task difficulty", "q5_rating_difficulty": "rating difficulty",
+                   "q6_more_attention_to": "attended more to", "q2_rating_changed": "said the rating changed",
+                   "q7_noticed_unusual": "said something was unusual"}
+
+
+def load_debrief(run_dirs: list[Path]) -> pd.DataFrame:
+    """The end questionnaire's fixed-choice answers per participant (the participant file's `notes.debrief`, written by
+    the runs since 2026-11-26): how much the rating relied on each of four things (DEBRIEF_SCALES, 1-5), how hard the
+    second task and the rating were (1-5), which of the two got more attention, and the two yes/no answers
+    (DEBRIEF_CHOICES).
+
+    Its typed answers (what the rating went by, how it changed, what was unusual, anything else) and the experimenter's
+    two items are free text that may name the participant: never read in. Rows only for runs whose file holds the
+    questionnaire, so a selection without one gives an empty table and adds no column anywhere."""
+    pid, rows = participant_ids(), {}
+    for run in run_dirs:
+        (path,) = run.glob("*_participant_#*.json")
+        notes = _participant_fields(path).get("notes")
+        debrief = notes.get("debrief") if isinstance(notes, dict) else None
+        if not isinstance(debrief, dict):
+            continue
+        relied = debrief.get("q3_relied_on") or {}
+        rows[pid[run]] = {**{column: relied.get(key) for key, column in DEBRIEF_SCALES.items()},
+                          **{column: debrief.get(key) for key, column in DEBRIEF_CHOICES.items()}}
+    return pd.DataFrame.from_dict(rows, orient="index")
+
+
+# ----------------------------------------------------------------------------- rules for leaving a participant out
+
+# What each rule of config.LAB_RULES reads (a column of rule_measures) and which side of its bound passes: at least
+# the bound, at most it, or, for the experimenter's item, nothing recorded there.
+RULES = {
+    "counts": ("counts right", "least"),
+    "scale": ("ratings off the ends", "least"),
+    "letters": ("same-letter shift", "most"),
+    "gaze": ("fixation verified", "least"),
+    "unseen": ("counts right, untrusted", "least"),
+    "note": ("experimenter's note", "nothing"),
+}
+SHARE_RULES = ("counts", "scale", "gaze", "unseen")  # their bounds are shares, 0 to 1
+# rule_measures' columns: RULES', and how many main trials lie in recordings the tracker trusts.
+RULE_COLUMNS = ["counts right", "ratings off the ends", "same-letter shift", "trusted trials", "fixation verified",
+                "counts right, untrusted", "experimenter's note"]
+# The experimenter's item the note rule reads, and what it holds when nothing happened: the experiment fills in
+# "none" since 2026-12-01; the runs of 2026-11-26 to 2026-11-29 held "" unless something was typed; the SOP's
+# debrief item 10 asks for "אין" (none).
+NOTE_ITEM = "q10_protocol_deviations_and_malfunctions"
+NOTHING_NOTED = ("", "none", "אין")
+
+
+def check_rules(rules: dict) -> None:
+    """Refuses a rule table (config.LAB_RULES' shape) that names a rule RULES lacks or gives a bound of the wrong kind:
+    a share outside 0 to 1, a negative shift, a number for the note or anything but a number for another rule. None
+    switches a rule off, and so does False for the note."""
+    unknown = sorted(set(rules) - set(RULES))
+    if unknown:
+        raise ValueError(f"no such rule: {', '.join(unknown)} (the rules: {', '.join(RULES)})")
+    for rule, bound in rules.items():
+        if bound is None:
+            continue
+        if rule == "note":
+            if not isinstance(bound, bool):
+                raise ValueError(f"the note rule is True (on) or None (off), not {bound!r}")
+        elif isinstance(bound, bool) or not isinstance(bound, (int, float)):
+            raise ValueError(f"the {rule} rule takes a number, or None to switch it off, not {bound!r}")
+        elif rule in SHARE_RULES and not 0 <= bound <= 1:
+            raise ValueError(f"the {rule} rule's bound is a share, 0 to 1, not {bound}")
+        elif bound < 0:
+            raise ValueError(f"the {rule} rule's bound is a shift in rating points, 0 or more, not {bound}")
+
+
+def rules_on(rules: dict, task: Task) -> dict:
+    """The rules of `rules` that judge `task`'s participants: switched on, and with a measure the task has (Task.rules)."""
+    return {rule: bound for rule, bound in rules.items() if bound is not None and bound is not False and rule in task.rules}
+
+
+def gaze_screening_dir(task: str) -> Path:
+    """Where the eye-tracking screening of `task`'s participants lies (config.LAB_GAZE_SCREENING_DIR)."""
+    return config.LAB_GAZE_SCREENING_DIR / f"pool_{config.LAB_RUNS_DIR.name}_{task}"
+
+
+def gaze_by_trial(trials: pd.DataFrame, run_dirs: list[Path]) -> pd.DataFrame:
+    """`trials` (load_runs' main trials of `run_dirs`) with the eye-tracking screening's word on each (gaze_screening_dir):
+    `recording`, `verified` (fixation held, measured from the screen centre) and `trusted`: that recording passes the
+    screening's two rules on the tracker itself, its drift check within the fixation radius and at least
+    config.LAB_CLICK_TEST_MINIMUM of its clicks on the button. A drift check the screening could not read, or a recording
+    without a click, is not trusted. The screening's main trials are in each run's own order, as `order` counts them.
+
+    Refused when the screening is not there, has no row for a participant or a main trial, gives a participant another
+    run (its participants numbered over another folder), or reads its two rules otherwise than here."""
+    task = task_of(trials).name
+    folder = gaze_screening_dir(task)
+    hint = (f"build it in eyetracker_analysis (`python main.py --pool {config.LAB_RUNS_DIR} --task {task}`), or switch "
+            f"the gaze rules off (config.LAB_RULES 'gaze' and 'unseen': None)")
+    paths = {name: folder / f"{name}.csv" for name in ("participants", "recordings", "trials")}
+    if not all(p.exists() for p in paths.values()):
+        raise FileNotFoundError(f"the gaze rules read the eye-tracking screening in {folder}, which is not there: {hint}")
+    pid = participant_ids()
+    runs = {pid[d]: d.name for d in run_dirs}
+    people = pd.read_csv(paths["participants"]).set_index("participant")
+    absent = [p for p in runs if p not in people.index]
+    if absent:
+        raise ValueError(f"the eye-tracking screening in {folder} has no row for {', '.join(absent)}: {hint}")
+    other = [p for p, name in runs.items() if people.loc[p, "run"] != name]
+    if other:
+        raise ValueError(f"the eye-tracking screening in {folder} gives {', '.join(other)} another run: its participants are "
+                         f"numbered over another folder than {config.LAB_RUNS_DIR}")
+    names = {"recording": str}  # "1" and "practice" alike: a table holding only blocks would read them as numbers
+    rec = pd.read_csv(paths["recordings"], dtype=names)
+    rec = rec[rec.participant.isin(runs)].copy()
+    radius = rec.participant.map(people.roi_deg)
+    rec["trusted"] = (rec.drift_deg <= radius) & (rec.click_share >= config.LAB_CLICK_TEST_MINIMUM)
+    # The two rules as the screening reads them: whoever it fails on either must fail them here, and nobody else.
+    failing = (rec.drift_deg > radius) | ((rec.clicks > 0) & (rec.click_share < config.LAB_CLICK_TEST_MINIMUM))
+    failed = people.fails.reindex(list(runs)).fillna("").str.contains("drift check|click test")
+    if set(rec.participant[failing]) != set(failed.index[failed]):
+        raise ValueError(f"the eye-tracking screening in {folder} fails {sorted(failed.index[failed])} on its drift check or "
+                         f"click test, where the reading here fails {sorted(set(rec.participant[failing]))}: "
+                         f"config.LAB_CLICK_TEST_MINIMUM is not the screening's")
+    gaze = pd.read_csv(paths["trials"], dtype=names)
+    gaze = gaze[(gaze.trial_type == "experimental") & gaze.participant.isin(runs)].sort_values(["participant", "trial"])
+    gaze["order"] = gaze.groupby("participant").cumcount()
+    out = trials.merge(gaze[["participant", "order", "recording", "verified"]], on=["participant", "order"], how="left",
+                       validate="one_to_one")
+    out = out.merge(rec[["participant", "recording", "trusted"]], on=["participant", "recording"], how="left",
+                    validate="many_to_one")
+    lacking = sorted(set(out.participant[out.verified.isna() | out.trusted.isna()]))
+    if lacking:
+        raise ValueError(f"the eye-tracking screening in {folder} has no row for some main trials of {', '.join(lacking)}: {hint}")
+    return out.astype({"verified": bool, "trusted": bool})
+
+
+def experimenter_note(run_dir: Path) -> bool | None:
+    """Whether the experimenter's item NOTE_ITEM records something: anything but NOTHING_NOTED, whatever its case, its
+    spaces and a closing full stop. None for a run that keeps no such item (those before 2026-11-26). What the item says
+    is never read, only whether it says anything. Refused when the participant file does not parse though it holds the
+    experimenter's items: a quote typed into one hides what it says (_participant_fields drops the notes then)."""
+    (path,) = run_dir.glob("*_participant_#*.json")
+    text = path.read_text(encoding="utf-8")
+    try:
+        notes = json.loads(text).get("notes")
+    except json.JSONDecodeError:
+        if '"experimenter"' in text:
+            raise ValueError(f"{run_dir.name}: its participant file does not parse (a quote typed into a note?), so the note "
+                             f"rule cannot read the experimenter's item: mend the file, or switch the rule off "
+                             f"(config.LAB_RULES['note'] = None)") from None
+        return None
+    items = notes.get("experimenter") if isinstance(notes, dict) else None
+    if not isinstance(items, dict) or NOTE_ITEM not in items:
+        return None
+    return str(items[NOTE_ITEM]).strip().rstrip(".").strip().casefold() not in NOTHING_NOTED
+
+
+def rule_measures(ratings: pd.DataFrame, trials: pd.DataFrame, run_dirs: list[Path], rules: dict | None = None) -> pd.DataFrame:
+    """Per participant (`ratings`' columns, as load_runs gives them for `run_dirs`), what each rule reads (RULES): the
+    share of the main task's counts right, the share of ratings off the scale's two ends, how many points higher a pair
+    is rated, on average, under the same letter on both images than under different ones, the gaze rules' two sides --
+    fixation verified over the trials of the recordings the tracker trusts, the counts right over the others' (each NaN
+    with fewer than config.LAB_RULE_JUDGED_FROM such trials; `trusted trials` counts the first kind; gaze_by_trial) --
+    and whether the experimenter's item records anything (experimenter_note; 1 or 0). A measure the task has nothing
+    for (Task.rules) is NaN, and so are those that need more than the run's trials (the gaze screening, the
+    experimenter's item) while `rules` (default config.LAB_RULES) has their rules off."""
+    rules = config.LAB_RULES if rules is None else rules
+    check_rules(rules)
+    task = task_of(trials)
+    on = rules_on(rules, task)
+    lo, hi = config.RATING_SCALE
+    out = pd.DataFrame(np.nan, index=ratings.columns, columns=RULE_COLUMNS)
+    out["ratings off the ends"] = ((ratings > lo) & (ratings < hi)).mean()
+    if "counts" in task.rules:
+        out["counts right"] = trials.groupby("participant").clean.mean()
+    if "letters" in task.rules:
+        means = trials.groupby(["participant", "letters_match"]).rating.mean().unstack().reindex(columns=[True, False])
+        out["same-letter shift"] = means[True] - means[False]
+    if {"gaze", "unseen"} & set(on):
+        gaze = gaze_by_trial(trials, run_dirs)
+        n = gaze.groupby("participant").trusted.agg(["sum", "size"])
+        out["trusted trials"] = n["sum"]
+        out["fixation verified"] = (gaze[gaze.trusted].groupby("participant").verified.mean().reindex(n.index)
+                                    .where(n["sum"] >= config.LAB_RULE_JUDGED_FROM))
+        if "unseen" in task.rules:
+            out["counts right, untrusted"] = (gaze[~gaze.trusted].groupby("participant").clean.mean().reindex(n.index)
+                                              .where(n["size"] - n["sum"] >= config.LAB_RULE_JUDGED_FROM))
+    if "note" in on:
+        pid = participant_ids()
+        out["experimenter's note"] = pd.Series({pid[d]: experimenter_note(d) for d in run_dirs}, dtype=float)
+    return out
+
+
+def dropped_by(measures: pd.DataFrame, task: Task, rules: dict | None = None) -> dict:
+    """Rule -> the participants on the wrong side of its bound (RULES), in the table's order, for each rule of `rules`
+    (default config.LAB_RULES) that judges `task`'s participants (rules_on). A measure with nothing to judge (NaN) takes
+    nobody out."""
+    rules = config.LAB_RULES if rules is None else rules
+    check_rules(rules)
+    out = {}
+    for rule, bound in rules_on(rules, task).items():
+        column, side = RULES[rule]
+        values = measures[column]
+        wrong = values < bound if side == "least" else values > bound if side == "most" else values == 1
+        out[rule] = list(measures.index[wrong])
+    return out
 
 
 def load_pilot() -> dict:
@@ -879,14 +1107,15 @@ def order_agreement(trials: pd.DataFrame, n_perm: int = 500, seed: int = config.
 
 
 def participant_relations(table: pd.DataFrame, n_perm: int | None = None, seed: int = config.LAB_BOOTSTRAP_SEED) -> pd.DataFrame:
-    """Spearman rho across participants for each of PARTICIPANT_RELATIONS that `table` holds, with a two-sided p by
-    shuffling one of the two measures over participants. A handful of participants: a screen, uncorrected."""
+    """Spearman rho across participants for each of the task's participant_relations, then of DEBRIEF_RELATIONS, that
+    `table` holds, with a two-sided p by shuffling one of the two measures over participants. A handful of
+    participants: a screen, uncorrected."""
     n_perm = config.LAB_PERMUTATIONS if n_perm is None else n_perm
     rng = np.random.default_rng(seed)
     rows = []
     letters = TASKS[LETTER_COUNT]
     relations = letters.participant_relations if letters.correct in table else PARTICIPANT_RELATIONS
-    for x, y in relations:
+    for x, y in [*relations, *DEBRIEF_RELATIONS]:
         if x not in table or y not in table:
             continue
         d = table[[x, y]].astype(float).dropna().rank()

@@ -5,6 +5,7 @@ images, the stub extractor and a made-up pilot cache -- nothing real is read.
 
 import json
 import pickle
+import re
 
 import numpy as np
 import pandas as pd
@@ -72,6 +73,8 @@ def lab_env(monkeypatch, tmp_path, patch_result_dirs):
                             LAB_RESULTS_DIR=tmp_path / "lab_results", LAB_DATA_DIR=tmp_path / "lab_results" / "data",
                             LAB_PARTICIPANT_LABELS=runs / "participant_labels.csv", LAB_BOOTSTRAP_N=20,
                             LAB_PRACTICE_PAIRS_DIR=experiment / "stimuli" / "practice_pairs",
+                            LAB_GAZE_SCREENING_DIR=tmp_path / "et_results",
+                            LAB_RULES={rule: None for rule in lab.RULES},  # every rule off: a test of them turns them on
                             RESULT_FILES={g: experiment / f"pilot_{g}.txt" for g in lab.PILOT_GROUPS}).items():  # no such files
         monkeypatch.setattr(config, name, value)
     monkeypatch.setattr(lab, "MIN_CELL_TRIALS", 3)
@@ -736,6 +739,33 @@ def test_lab_run_also_scores_the_group_without_the_named_participants(lab_env):
     assert _lines(figs["14_rating_shifts"], x=[shift] * 2) == 1 and _lines(figs["14_rating_shifts"], y=rest["rating_by_changes"].mean()) == 1
     assert _points(figs["15_ceilings"], lower) == 1 and _points(figs["15_ceilings"], upper) == 1 and _points(plain["15_ceilings"], lower) == 0
     assert _lines(figs["15_ceilings"], y=rest["share"]["lab"][list(LEVELS)]) == 1 and _lines(figs["15_ceilings"], y=A["share"]["lab"][list(LEVELS)]) == 1
+    # the ResNet by rating speed (the conditions' last panel): the group without, hollow, at its own means
+    by_speed = rest["conditional"].query("condition == 'rating speed' and reference == 'model Full'").groupby("level", sort=False).r.mean()
+    assert _lines(figs["8_conditions"], y=by_speed.reindex(list(lab.SPEEDS))) == 1 and _lines(plain["8_conditions"], y=by_speed.reindex(list(lab.SPEEDS))) == 0
+    assert any("hollow: without S2" in t.get_text() for t in figs["8_conditions"].axes[5].texts)
+    assert not any("hollow" in t.get_text() for t in plain["8_conditions"].axes[5].texts)
+    # the dot task's course: the mean of S2's own kind of practice (not gated) again without S2; the gated lost nobody
+    clean = A["blocks"].pivot(index="block", columns="participant", values="clean")
+
+    def hollow_means(fig):  # the course panel's lines in the group without's style: ink, hollow markers
+        return [line.get_ydata() for line in fig.axes[0].lines
+                if line.get_color() == lab_run.INK and line.get_markerfacecolor() == "white" and len(line.get_ydata())]
+
+    assert len(hollow_means(figs["11_practice"])) == 1 and not hollow_means(plain["11_practice"])
+    # every run here has the same dot task, so S2's is made worse: the mean without S2 must then differ from the mean with
+    worse = {**A, "blocks": A["blocks"].assign(clean=np.where(A["blocks"].participant == "S2", 0.25, A["blocks"].clean))}
+    with lab_run.plt.rc_context(lab_run.STYLE):
+        (kept_mean,) = hollow_means(lab_run.fig_practice(worse))
+    assert np.allclose(kept_mean, clean[["S1", "S3"]].mean(axis=1))
+    assert not np.allclose(kept_mean, worse["blocks"].pivot(index="block", columns="participant", values="clean")[["S1", "S2", "S3"]].mean(axis=1))
+    # the matrix of every two raters: S2's row and column outlined, and the mean given both ways
+    with lab_run.plt.rc_context(lab_run.STYLE):
+        matrix, plain_matrix = lab_run.fig_agreement(A), lab_run.fig_agreement(whole)
+    outlines = sorted((r.get_x(), r.get_y(), r.get_width(), r.get_height()) for r in matrix.axes[0].patches)
+    assert outlines == [(-0.5, 0.5, 5, 1), (0.5, -0.5, 1, 5)] and not plain_matrix.axes[0].patches
+    label = matrix.axes[0].get_xlabel()
+    assert label == f"mean r {A['rbar']['lab']:.2f}; without S2 (outlined): {rest['rbar']['lab']:.2f}".replace("0.", ".")
+    assert plain_matrix.axes[0].get_xlabel() == ""
     lab_run.plt.close("all")
 
     with pytest.raises(ValueError, match="cannot take out S9"):
@@ -782,9 +812,10 @@ def letter_practice(right=(True, True, False, True), folder="practice_iteration_
     return out
 
 
-def letter_run(seed, same_bonus=0.0, wrong_every=0):
+def letter_run(seed, same_bonus=0.0, wrong_every=0, wrong_at=()):
     """A participant's 40 main trials: the four letter pairs in turn, the target T in even blocks of 8 and L in odd
-    ones, a rating that follows the pair index, `same_bonus` more under one letter on both images."""
+    ones, a rating that follows the pair index, `same_bonus` more under one letter on both images. The count is
+    answered wrong on every `wrong_every`-th trial (from the first) and on the trials numbered in `wrong_at` (from 0)."""
     rng = np.random.default_rng(seed)
     order = rng.permutation(len(PAIR_INDEX))
     trials = []
@@ -792,7 +823,7 @@ def letter_run(seed, same_bonus=0.0, wrong_every=0):
         letters, target = ("LL", "TT", "LT", "TL")[step % 4], "TL"[(step // 8) % 2]
         true = sum(x == target for x in letters)
         rating = int(np.clip(1 + k % 5 + (same_bonus if letters[0] == letters[1] else 0) + rng.integers(0, 2), 1, 6))
-        wrong = wrong_every and step % wrong_every == 0
+        wrong = (wrong_every and step % wrong_every == 0) or step in wrong_at
         trials.append(letter_trial(PAIR_INDEX[k], rating, letters, target, response=(true + 1) % 3 if wrong else None,
                                    rt=2.0 - 0.02 * step, letter_rt=0.5 + 0.01 * (step % 7), swap=bool(k % 2)))
     return trials
@@ -881,8 +912,9 @@ def test_lab_run_end_to_end_smoke_on_a_letters_count_group_beside_a_colour_chang
     line = "Experiment: practice iteration 1: attention 0.750 (min 0.75): passed"
     for serial in (4, 5, 6, 7):
         write_run("batch_b", serial, trials=letter_run(serial, same_bonus=1.0, wrong_every=5 if serial % 2 else 0),
-                  practice=letter_practice(), gated=[line] if serial > 5 else False,
-                  surprise=dict(q1_noticed=False, q2_noticed=False, q3_noticed=False, noticed_when_told=False, identification_correct=serial == 5))
+                  practice=letter_practice(), gated=[line] if serial > 5 else False, notes=debrief_notes(colours=serial - 2, meaning=8 - serial),
+                  surprise=dict(q1_noticed=serial == 4, q2_noticed=False, q3_noticed=False, noticed_when_told=False, identification_correct=serial == 5,
+                                split_arm="negative" if serial % 2 else "positive"))
 
     with pytest.raises(ValueError, match="different tasks"):
         lab_run.run()
@@ -903,9 +935,19 @@ def test_lab_run_end_to_end_smoke_on_a_letters_count_group_beside_a_colour_chang
     assert "letter answers right" in measures and not {"clean dot trials", "changes caught"} & measures
     related = A["participant_relations"]
     assert "letter answers right" in set(related.x) | set(related.y) and "clean dot trials" not in set(related.x) | set(related.y)
+    # the end questionnaire: its fixed-choice answers in the table and the summary, its typed ones nowhere
+    assert table["relied on colours"].tolist() == [2, 3, 4, 5] and table["relied on meaning"].tolist() == [4, 3, 2, 1]
+    assert ("relied on colours", "r with colour similarity") in set(zip(related.x, related.y))
+    assert re.search(r"relied on colours\s+3\.5\s+0\s+1\s+1\s+1\s+1\n", text)  # mean, then how many gave each of 1 to 5
+    assert "## The end questionnaire (4 of 4 answered" in text and "attended more to: letters 4; said the rating changed: 0 of 4; said something was unusual: 4 of 4" in text
+    assert "said they noticed, by the trial's arm: negative 0 of 2, positive 1 of 2" in text
+    assert "Jane" not in text and "Jane" not in (out / "participants.csv").read_text()
 
     dots = lab_run.run(task=lab.DOT)
     assert dots["task"].name == lab.DOT and (config.LAB_RESULTS_DIR / "pool_colour-change" / "summary.md").exists()
+    dot_text = (config.LAB_RESULTS_DIR / "pool_colour-change" / "summary.md").read_text()
+    assert "The end questionnaire" not in dot_text and "by the trial's arm" not in dot_text  # runs with neither: nothing added
+    assert not {"relied on colours", "trial 201 arm"} & set(dots["participants"].columns)
     alone = lab_run.run(["batch_b"])  # one task in the selection: the folder keeps its plain name
     assert alone["n"] == 4 and (config.LAB_RESULTS_DIR / "batch_b" / "summary.md").exists()
 
@@ -921,3 +963,341 @@ def test_a_run_held_to_one_practice_session_is_not_gated_though_it_was_scored(la
     write_run("batch_a", 3, gated=True)  # a run before the key existed: gated, as its log says
     practice, gated = lab.load_practice(lab.find_runs())
     assert gated.to_dict() == {"S1": False, "S2": True, "S3": True}
+
+
+# ----------------------------------------------------------------------------- the end questionnaire, and trial 201's arm
+
+def debrief_notes(colours=5, meaning=1, experimenter="") -> str:
+    """The participant file's `notes` as the runs since 2026-11-26 write it, as JSON text: the end questionnaire's
+    answers (typed ones included) and the experimenter's two items."""
+    return json.dumps(dict(
+        debrief=dict(started_at="t0", q1_rating_basis="Jane Roe went by the sky", q2_rating_changed=False, q2_how_and_when="",
+                     q3_relied_on=dict(colors=colours, shapes_and_layout=3, objects=4, meaning_or_scene_type=meaning),
+                     q4_overlay_task_difficulty=2, q5_rating_difficulty=4, q6_more_attention_to="letters", q7_noticed_unusual=True,
+                     q7_what="Jane saw a blur", q8_anything_else="", completed_at="t1"),
+        experimenter=dict(q9_verbal_instructions_beyond_the_written=experimenter, q10_protocol_deviations_and_malfunctions="")))
+
+
+def test_the_end_questionnaire_s_fixed_choices_are_read_and_its_typed_answers_never(lab_env):
+    runs, write_run = lab_env
+    write_run("batch_a", 1, notes=debrief_notes(colours=5, meaning=2))
+    write_run("batch_a", 2)  # a run from before the questionnaire: its notes are one string
+    write_run("batch_a", 3, notes=debrief_notes(colours=1, meaning=4))
+    # a quote typed into the experimenter's item makes the file invalid JSON: the fields before `notes` survive, the questionnaire does not
+    broken = debrief_notes(experimenter="XX").replace("XX", 'Jane said "fine"')
+    write_run("batch_a", 4, notes=broken)
+    table = lab.load_debrief(lab.find_runs())
+    assert list(table.index) == ["S1", "S3"]
+    assert table.loc["S1"].to_dict() == {
+        "relied on colours": 5, "relied on shapes and layout": 3, "relied on objects": 4, "relied on meaning": 2,
+        "task difficulty": 2, "rating difficulty": 4, "attended more to": "letters", "said the rating changed": False,
+        "said something was unusual": True}
+    assert table.loc["S3", ["relied on colours", "relied on meaning"]].tolist() == [1, 4]
+    assert "Jane" not in table.to_string() and "blur" not in table.to_string() and "sky" not in table.to_string()
+    assert lab.load_participants(lab.find_runs()).loc["S4", "age"] == 22
+    assert lab.load_debrief(lab.find_runs()[1:2]).empty  # nobody with a questionnaire: no rows, and no columns to join
+
+
+def test_trial_201_s_arm_is_a_column_only_where_a_run_split_the_trial(lab_env):
+    runs, write_run = lab_env
+    answers = dict(q1_noticed=False, q2_noticed=False, q3_noticed=False, noticed_when_told=False, identification_correct=True)
+    write_run("batch_a", 1, surprise=dict(answers, split_arm=None))
+    assert "trial 201 arm" not in lab.load_surprise(lab.find_runs())
+    write_run("batch_a", 2, surprise=dict(answers, split_arm="positive"))
+    table = lab.load_surprise(lab.find_runs())
+    assert table.loc["S2", "trial 201 arm"] == "positive" and pd.isna(table.loc["S1", "trial 201 arm"])
+
+
+def test_participant_relations_set_what_was_said_against_what_the_ratings_did(monkeypatch):
+    monkeypatch.setattr(lab, "PARTICIPANT_RELATIONS", [("x", "up")])
+    said = pd.DataFrame({"x": [1, 2, 3, 4, 5, 6], "up": [1, 4, 9, 16, 25, 36], "relied on colours": [1, 2, 3, 4, 5, 5],
+                         "r with colour similarity": [0.5, 0.4, 0.3, 0.2, 0.1, 0.0], "relied on meaning": [3, 3, 3, 3, 3, 3],
+                         "r with consensus": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]})
+    out = lab.participant_relations(said, n_perm=2000)
+    # the task's own relations first, then the questionnaire's; a scale everyone answered alike has nothing to relate
+    assert list(zip(out.x, out.y)) == [("x", "up"), ("relied on colours", "r with colour similarity")]
+    assert out.rho.iloc[1] < -0.95 and out.p.iloc[1] < 0.02
+    assert list(lab.participant_relations(said[["x", "up"]], n_perm=50).x) == ["x"]  # no questionnaire: the list as it was
+
+
+def test_the_questionnaire_s_figure_draws_every_answer_and_says_so_when_there_is_none(lab_env):
+    runs, write_run = lab_env
+    colours = {1: 1, 2: 2, 3: 3, 4: 5}  # mean 2.75, median 2.5
+    for serial in (1, 2, 3, 4):
+        write_run("batch_a", serial, trials=letter_run(serial), practice=letter_practice(),
+                  notes=debrief_notes(colours=colours[serial], meaning=5 - serial))
+    with lab_run.plt.rc_context(lab_run.STYLE):
+        A = lab_run.compute(lab.find_runs())
+        fig = lab_run.fig_debrief(A)
+        a, b, c = fig.axes
+        # panel a: six questions, one dot per participant on each (the four here all gave shapes a 3: side by side)
+        assert [t.get_text() for t in a.get_yticklabels()][::-1] == [
+            "relied on colours", "relied on shapes and layout", "relied on objects", "relied on meaning",
+            "how hard: the letter task", "how hard: the rating"]
+        assert sum(len(col.get_offsets()) for col in a.collections) == 6 * 4
+        shapes = next(col.get_offsets() for col in a.collections if len(col.get_offsets()) == 4 and np.allclose(col.get_offsets()[:, 1], 4))
+        assert np.allclose(shapes[:, 0].mean(), 3) and len(set(np.round(shapes[:, 0], 3))) == 4
+        assert _lines(fig, x=[2.75, 2.75], y=[4.7, 5.3]) == 1  # the tick on the colours' row is their mean
+        # panels b and c: what was said against what the ratings did, a point per participant
+        assert np.allclose(sorted(b.collections[0].get_offsets()[:, 0]), [1, 2, 3, 5])
+        assert np.allclose(sorted(b.collections[0].get_offsets()[:, 1]), sorted(A["participants"]["r with colour similarity"]))
+        assert np.allclose(sorted(c.collections[0].get_offsets()[:, 1]), sorted(A["participants"]["r with consensus"]))
+        lab_run.plt.close(fig)
+        # runs without a questionnaire: a sentence, not empty axes
+        for serial in (1, 2, 3, 4):
+            (path,) = (runs / "batch_a").glob(f"P{serial}_*/*_participant_#*.json")
+            path.write_text(path.read_text().replace(debrief_notes(colours=colours[serial], meaning=5 - serial), '"fine"'))
+        fig = lab_run.fig_debrief(lab_run.compute(lab.find_runs()))
+        assert [t.get_text() for t in fig.texts] == ["no end questionnaire in these runs"] and not any(ax.axison for ax in fig.axes)
+        lab_run.plt.close(fig)
+
+
+def test_names_and_notes_keep_clear_of_what_they_stand_beside(lab_env):
+    """Three places where ten participants named S10 to S19, all gated and all near the top, once overprinted."""
+    runs, write_run = lab_env
+    line = "Experiment: practice iteration 1: attention 0.750 (min 0.75): passed"
+    for serial in range(1, 10):
+        write_run("batch_a", serial)  # nine before them, so that the ten are S10 to S19
+    for serial in range(10, 20):
+        write_run("batch_b", serial, trials=letter_run(serial), practice=letter_practice(), gated=[line], notes=debrief_notes())
+    with lab_run.plt.rc_context(lab_run.STYLE):
+        A = lab_run.compute(lab.find_runs(["batch_b"]))
+        assert A["pids"] == [f"S{k}" for k in range(10, 20)] and A["gated"].all() and A["group_contrasts"].empty
+        # the practice figure's names: every count right in the last block, so all ten want the same height
+        fig = lab_run.fig_practice(A)
+        course = fig.axes[0]
+        heights = [t.xyann[1] for t in course.texts if t.get_text() in A["pids"]]
+        assert len(heights) == 10 and max(heights) <= 1.07 + 1e-9 and np.diff(sorted(heights)).min() > 0.06  # under the title
+        lab_run.plt.close(fig)
+        # the raters figure's names under the consensus row: three characters wide, so further apart than S1 to S9 need
+        fig = lab_run.fig_raters(A)
+        at = sorted(t.xyann[0] for t in fig.axes[-1].texts if t.get_text() in A["pids"])
+        assert len(at) == 10 and np.diff(at).min() >= 0.05 - 1e-9
+        lab_run.plt.close(fig)
+        # gated against the rest with nobody in the rest: the note stands where the numbers would, clear of the dots
+        fig = lab_run.fig_groups(A)
+        (ax,) = fig.axes
+        (note,) = [t for t in ax.texts if "nothing to compare" in t.get_text()]
+        assert note.get_position()[0] > 1 and not [t for t in ax.texts if t.get_text() in ("gated", "not", "p")]
+        lab_run.plt.close(fig)
+        # the second task's three kinds of trial, named side by side under one axis
+        fig = lab_run.fig_rating_shifts(A)
+        labels = [t.get_text() for t in fig.axes[0].get_xticklabels()]
+        assert labels[-3:] == ["no\ntarget", "one\ntarget", "two\ntargets"]
+        fig.canvas.draw()
+        boxes = [t.get_window_extent() for t in fig.axes[0].get_xticklabels()][-3:]
+        assert boxes[0].x1 < boxes[1].x0 and boxes[1].x1 < boxes[2].x0
+        lab_run.plt.close(fig)
+        # the ceiling figure with one of them taken out: "the lab's 10" and "without S13" under neighbouring columns
+        fig = lab_run.fig_ceilings(lab_run.compute(lab.find_runs(["batch_b"]), without=["S13"]))
+        fig.canvas.draw()
+        boxes = [t.get_window_extent() for t in fig.axes[0].get_xticklabels()]
+        assert [t.get_text() for t in fig.axes[0].get_xticklabels()][-2:] == ["the lab's\n10", "without S13\n(9)"]
+        assert all(a.x1 < b.x0 for a, b in zip(boxes, boxes[1:]))
+        lab_run.plt.close(fig)
+        # ... and with two taken out: their names on a line of their own, still clear of the column beside them
+        two = lab_run.compute(lab.find_runs(["batch_b"]), without=["S13", "S19"])
+        fig = lab_run.fig_ceilings(two)
+        fig.canvas.draw()
+        boxes = [t.get_window_extent() for t in fig.axes[0].get_xticklabels()]
+        assert [t.get_text() for t in fig.axes[0].get_xticklabels()][-2:] == ["the lab's\n10", "without\nS13, S19\n(8)"]
+        assert all(a.x1 < b.x0 for a, b in zip(boxes, boxes[1:]))
+        lab_run.plt.close(fig)
+        # the summary's column for the group without is as wide as its heading, so the two headings do not run together
+        lines = lab_run.summary(two, "pool").splitlines()
+        heading = next(k for k, line in enumerate(lines) if line.startswith("## Without S13, S19"))
+        assert lines[heading + 1] == f"{'':<50}{'all 10':>8}{'without S13, S19':>18}"
+        assert lines[heading + 2] == f"{'mean r between two raters':<50}{two['rbar']['lab']:>8.2f}{two['rest']['rbar']['lab']:>18.2f}"
+        # two names make every key entry of the group without longer. The raters figure's key stands above its three rows ...
+        fig = lab_run.fig_raters(two)
+        fig.canvas.draw()
+        rows = fig.axes[-1]
+        key = rows.get_legend().get_window_extent().transformed(rows.transData.inverted())
+        assert key.y0 > 2 + 0.38 and key.y1 <= rows.get_ylim()[1]  # 2.38: the top row's noise ceiling
+        lab_run.plt.close(fig)
+        # ... the practice figure's key stays on the page ...
+        fig = lab_run.fig_practice(two)
+        fig.canvas.draw()
+        (key,) = fig.legends
+        assert 0 <= key.get_window_extent().x0 and key.get_window_extent().x1 <= fig.bbox.x1
+        lab_run.plt.close(fig)
+        # ... and the questionnaire's ends before the next panel begins
+        fig = lab_run.fig_debrief(two)
+        fig.canvas.draw()
+        said, colours = fig.axes[:2]
+        assert any("without S13, S19" in t.get_text() for t in said.get_legend().get_texts())
+        assert said.get_legend().get_window_extent().x1 < colours.yaxis.label.get_window_extent().x0
+        lab_run.plt.close(fig)
+
+
+# ----------------------------------------------------------------------------- rules for leaving a participant out
+
+# The letters-count companion's proposed bounds, adopted on 2026-12-01.
+DECIDED = dict(counts=0.85, scale=0.02, letters=2.5, gaze=0.8, unseen=0.9, note=True)
+
+
+def test_the_rules_bounds_are_the_decided_ones_and_a_bad_table_is_refused():
+    assert config.LAB_RULES == DECIDED and set(config.LAB_RULES) == set(lab.RULES)
+    lab.check_rules(config.LAB_RULES)
+    lab.check_rules({rule: None for rule in lab.RULES})  # None switches each off ...
+    lab.check_rules({"note": False})                     # ... and False the note
+    for bad, match in (({"count": 0.85}, "no such rule: count"), ({"counts": 85}, "share, 0 to 1"), ({"scale": -0.1}, "share"),
+                       ({"letters": -1}, "shift in rating points"), ({"counts": True}, "takes a number"),
+                       ({"gaze": "0.8"}, "takes a number"), ({"note": 1}, r"True \(on\) or None")):
+        with pytest.raises(ValueError, match=match):
+            lab.check_rules(bad)
+
+
+def rerate(trials, rate):
+    """letter_run's trials with each rating replaced by rate(k, same letter on both images): k counts the trials."""
+    for k, t in enumerate(trials):
+        t["similarity_rating"] = rate(k, bool(t["stim_timings"]["letter_task"]["letters_match"]))
+    return trials
+
+
+def experimenter_notes(q10, q9="none") -> str:
+    """The participant file's `notes` with the experimenter's two items, as JSON text."""
+    return json.dumps(dict(experimenter=dict(q9_verbal_instructions_beyond_the_written=q9, q10_protocol_deviations_and_malfunctions=q10)))
+
+
+def test_each_rule_takes_out_whoever_falls_on_its_wrong_side_and_none_switches_it_off(lab_env):
+    runs, write_run = lab_env
+    only_ends = rerate(letter_run(3), lambda k, same: 6 if k % 2 else 1)                 # S19's way: ones and sixes alone
+    by_letters = rerate(letter_run(4), lambda k, same: 6 if same else 2 + k % 2)         # 6 under one letter, 2.5 on average otherwise
+    for serial, trials, q10 in ((1, letter_run(1), "none"), (2, letter_run(2, wrong_every=5), ""), (3, only_ends, "none"),
+                                (4, by_letters, "none"), (5, letter_run(5), "the screen froze in block 3"), (6, letter_run(6), " None. ")):
+        write_run("batch_a", serial, trials=trials, practice=letter_practice(), notes=experimenter_notes(q10))
+    found = lab.find_runs()
+    R, T = lab.load_runs(found, PAIR_INDEX)
+    rules = {**DECIDED, "gaze": None, "unseen": None}  # no eye-tracking screening here
+    M = lab.rule_measures(R, T, found, rules)
+    assert list(M.index) == ["S1", "S2", "S3", "S4", "S5", "S6"] and list(M.columns) == lab.RULE_COLUMNS
+    assert M["counts right"].tolist() == [1, 0.8, 1, 1, 1, 1]  # S2 miscounted every fifth pair
+    assert M.loc["S3", "ratings off the ends"] == 0 and (M["ratings off the ends"].drop("S3") > 0.02).all()
+    assert M.loc["S4", "same-letter shift"] == pytest.approx(3.5) and (M["same-letter shift"].drop("S4") < 2.5).all()
+    assert M["experimenter's note"].tolist() == [0, 0, 0, 0, 1, 0]  # "", "none" and " None. " say nothing happened
+    assert M[["trusted trials", "fixation verified", "counts right, untrusted"]].isna().all().all()  # gaze rules off: no screening read
+
+    task = lab.TASKS[lab.LETTER_COUNT]
+    assert lab.dropped_by(M, task, rules) == {"counts": ["S2"], "scale": ["S3"], "letters": ["S4"], "note": ["S5"]}
+    for rule in ("counts", "scale", "letters", "note"):  # each switched off alone: its catch stays in, the others' do not
+        assert lab.dropped_by(M, task, {**rules, rule: None}) == {k: v for k, v in lab.dropped_by(M, task, rules).items() if k != rule}
+    assert "note" not in lab.dropped_by(M, task, {**rules, "note": False})
+    assert lab.dropped_by(M, task, {**rules, "counts": 0.8})["counts"] == []  # "at least" includes the bound itself
+    assert lab.dropped_by(M, task, {**rules, "letters": 3.5})["letters"] == []  # and so does "at most"
+    # the dot task has no count and no letters: those rules judge nobody there, whatever their bounds
+    assert lab.rules_on(rules, lab.TASKS[lab.DOT]) == {"scale": 0.02, "note": True}
+
+
+def test_the_note_rule_reads_only_whether_the_experimenter_s_item_says_anything(lab_env):
+    runs, write_run = lab_env
+    broken = experimenter_notes("XX").replace("XX", 'he said "stop"')  # a quote typed into the item: the file no longer parses
+    cases = {1: ('"fine"', None), 2: (json.dumps(dict(debrief={})), None), 3: (experimenter_notes(""), False),
+             4: (experimenter_notes("none"), False), 5: (experimenter_notes("NONE."), False),
+             6: (experimenter_notes("the projector flickered"), True), 7: (json.dumps(dict(experimenter=dict(q9="x"))), None),
+             10: (experimenter_notes("אין"), False)}  # the SOP's own word for none
+    for serial, (notes, _) in cases.items():
+        write_run("batch_a", serial, notes=notes)
+    found = lab.find_runs()
+    assert [lab.experimenter_note(d) for d in found] == [expected for _, expected in cases.values()]
+    bad = write_run("batch_b", 8, notes=broken)
+    with pytest.raises(ValueError, match="does not parse.*config.LAB_RULES\\['note'\\] = None"):
+        lab.experimenter_note(bad)
+    assert lab.experimenter_note(write_run("batch_b", 9, notes='"he said "stop""')) is None  # broken, but keeps no item
+    # with the rule off the item is not read, so a broken file stops nothing
+    R, T = lab.load_runs([*found, bad], PAIR_INDEX)
+    assert lab.rule_measures(R, T, [*found, bad], {**DECIDED, "gaze": None, "note": None})["experimenter's note"].isna().all()
+    with pytest.raises(ValueError, match="does not parse"):
+        lab.rule_measures(R, T, [*found, bad], {**DECIDED, "gaze": None})
+
+
+def write_screening(participants, recordings, trials, task=lab.LETTER_COUNT):
+    """The eye-tracking screening's three tables for `task`, as eyetracker_analysis's pool screening writes them."""
+    folder = lab.gaze_screening_dir(task)
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, rows in (("participants", participants), ("recordings", recordings), ("trials", trials)):
+        pd.DataFrame(rows).to_csv(folder / f"{name}.csv", index=False)
+    return folder
+
+
+def test_the_gaze_rules_read_the_screening_and_judge_only_with_enough_trials(lab_env, monkeypatch):
+    runs, write_run = lab_env
+    monkeypatch.setattr(config, "LAB_RULE_JUDGED_FROM", 8)
+    found = [write_run("batch_a", s, trials=letter_run(s, wrong_at=(20, 22, 24) if s == 2 else ()), practice=letter_practice())
+             for s in (1, 2, 3)]
+    R, T = lab.load_runs(found, PAIR_INDEX)
+    rules = {**{rule: None for rule in lab.RULES}, "gaze": 0.8, "unseen": 0.9}
+    with pytest.raises(FileNotFoundError, match="python main.py --pool .* --task letters-count"):
+        lab.rule_measures(R, T, found, rules)
+    # S1: one recording, trusted, fixation verified on 28 of its 40 trials. S2: its second recording's drift check over the
+    # radius, and three of its 20 counts wrong there. S3: its last five trials in a recording failing the click test.
+    where = {"S1": ["1"] * 40, "S2": ["1"] * 20 + ["2"] * 20, "S3": ["1"] * 35 + ["2"] * 5}
+    verified = {"S1": [k % 10 < 7 for k in range(40)], "S2": [True] * 40, "S3": [k != 0 for k in range(40)]}
+    people = [dict(participant="S1", run=found[0].name, roi_deg=0.88, fails=None),
+              dict(participant="S2", run=found[1].name, roi_deg=0.88, fails="drift check"),
+              dict(participant="S3", run=found[2].name, roi_deg=0.88, fails="click test")]
+    recordings = [dict(participant="S1", recording="1", drift_deg=0.3, clicks=40, click_share=0.9),
+                  dict(participant="S2", recording="1", drift_deg=0.3, clicks=20, click_share=0.9),
+                  dict(participant="S2", recording="2", drift_deg=1.5, clicks=20, click_share=0.9),
+                  dict(participant="S3", recording="1", drift_deg=0.3, clicks=35, click_share=0.9),
+                  dict(participant="S3", recording="2", drift_deg=0.3, clicks=5, click_share=0.3)]
+    trials = [dict(participant=p, trial=1, trial_type="practice", recording="practice", verified=False) for p in where]
+    trials += [dict(participant=p, trial=5 + k, trial_type="experimental", recording=where[p][k], verified=verified[p][k])
+               for p in where for k in range(40)]
+    write_screening(people, recordings, trials)
+
+    M = lab.rule_measures(R, T, found, rules)
+    assert M["trusted trials"].tolist() == [40, 20, 35]
+    assert M["fixation verified"].tolist() == pytest.approx([0.7, 1.0, 34 / 35])
+    assert M.loc["S2", "counts right, untrusted"] == pytest.approx(17 / 20)
+    assert np.isnan(M.loc["S1", "counts right, untrusted"]) and np.isnan(M.loc["S3", "counts right, untrusted"])  # 0 and 5 trials: under 8
+    assert M[["counts right", "ratings off the ends", "same-letter shift"]].notna().all().all()  # read whether their rules are on or not
+    assert M["experimenter's note"].isna().all()  # its rule off: the item unread
+    assert lab.dropped_by(M, lab.TASKS[lab.LETTER_COUNT], rules) == {"gaze": ["S1"], "unseen": ["S2"]}
+
+    # what the screening must hold, or nothing is judged on it
+    def refused(match, people=people, recordings=recordings, trials=trials):
+        write_screening(people, recordings, trials)
+        with pytest.raises(ValueError, match=match):
+            lab.rule_measures(R, T, found, rules)
+
+    refused("has no row for S3", people=people[:2])
+    refused("gives S2 another run", people=[people[0], {**people[1], "run": "P2_elsewhere_complete"}, people[2]])
+    refused("is not the screening's", people=[{**people[0], "fails": "click test"}, *people[1:]])
+    refused("no row for some main trials of S1", trials=[t for t in trials if not (t["participant"] == "S1" and t["trial"] == 9)])
+
+
+def test_lab_run_takes_out_whom_the_rules_take_out_and_keeps_the_folder_s_name(lab_env, monkeypatch):
+    runs, write_run = lab_env
+    for serial in (1, 2, 3, 4):  # the letters' count; S2 miscounts every fifth pair
+        write_run("batch_a", serial, trials=letter_run(serial, wrong_every=5 if serial == 2 else 0), practice=letter_practice())
+    for serial in (5, 6, 7):  # the colour-change dot
+        write_run("batch_b", serial)
+    monkeypatch.setattr(config, "LAB_RULES", {**DECIDED, "gaze": None, "unseen": None, "note": None})  # no screening here
+    A = lab_run.run(task=lab.LETTER_COUNT)
+    out = config.LAB_RESULTS_DIR / "pool_letters-count"  # the rules leave the folder's name as it is
+    assert A["without"] == ["S2"] and A["rest"]["pids"] == ["S1", "S3", "S4"] and A["dropped_by"]["counts"] == ["S2"]
+    table = pd.read_csv(out / "rules.csv", index_col="participant", keep_default_na=False)
+    assert list(table.index) == ["S1", "S2", "S3", "S4"] and table["taken out by"].tolist() == ["", "counts", "", ""]
+    text = (out / "summary.md").read_text()
+    assert "\n- counts: at least 0.85 of the main task's counts right: S2 (0.80)\n" in text
+    assert re.search(r"\n- letters: at most 2.5 points higher, on average, under the same letter on both images: nobody \(highest S\d, -?\d\.\d\d\)\n", text)
+    assert "\n- off: gaze, unseen, note\n" in text and "\n- taken out by the rules: S2 (the group without them is scored below)\n" in text
+    assert "## Without S2 (N = 3)" in text
+
+    # a participant named by hand joins them, and names the folder
+    B = lab_run.run(task=lab.LETTER_COUNT, without=["S1"])
+    assert B["without"] == ["S1", "S2"] and (config.LAB_RESULTS_DIR / "pool_letters-count_without-S1" / "rules.csv").exists()
+    # the dot: the count's rules and the letters' have nothing to read, and say so
+    D = lab_run.run(task=lab.DOT)
+    assert D["rest"] is None and set(D["dropped_by"]) == {"scale"}
+    assert "\n- not read for the dot task: counts, letters\n" in (config.LAB_RESULTS_DIR / "pool_colour-change" / "summary.md").read_text()
+    # every rule off: nobody is taken out, and the summary says which are off
+    monkeypatch.setattr(config, "LAB_RULES", {rule: None for rule in lab.RULES})
+    C = lab_run.run(task=lab.LETTER_COUNT)
+    assert C["rest"] is None and C["without"] == []
+    assert "\n- off: counts, scale, letters, gaze, unseen, note\n- taken out by the rules: nobody\n" in (out / "summary.md").read_text()
+    # rules that would leave fewer than two participants are refused before anything is scored
+    monkeypatch.setattr(config, "LAB_RULES", {**{rule: None for rule in lab.RULES}, "scale": 1.0})
+    with pytest.raises(ValueError, match="leaves fewer than two participants"):
+        lab_run.run(task=lab.LETTER_COUNT)

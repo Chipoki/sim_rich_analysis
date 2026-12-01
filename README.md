@@ -103,8 +103,8 @@ python run.py --lab --without S3                          # also scores the grou
 ```
 
 Participants who did different second tasks are not one group. A run's task is read from its first main trial
-(`lab.run_task`): `colour-change` (the dot; the nine participants so far) or `letters-count` (the letters, asked
-how many of a pair's two were the block's target letter; prepared 2026-11-25, no run yet). A selection that holds
+(`lab.run_task`): `colour-change` (the dot; the first nine participants) or `letters-count` (the letters, asked
+how many of a pair's two were the block's target letter; first run 2026-11-29). A selection that holds
 both is refused until `--task` names one, and its results then go to `<selection>_<task>/`. What differs between
 the two is in one place, `lab.TASKS`: the per-trial variables, the conditions, the rating shifts (for the letters,
 first of all the pilot's own bias, the same letter on both images against different letters) and the task's
@@ -112,9 +112,24 @@ per-participant measures.
 
 `--without S<k> ...` asks "how much of the group's numbers is this participant?". The whole group is scored as
 always, and the same computation is run again for the others (`lab_run.compute`'s `A["rest"]`): every figure
-that shows a number of the whole group draws that number without them beside it, dashed, the summary sets the
-two side by side, and the results go to `<selection>_without-<ids>/`, so the selection's own are not
+that shows a number of the whole group draws that number without them beside it, dashed or hollow (the matrix
+of every two raters outlines their rows and columns, and figures that show single raters ring them), the summary
+sets the two side by side, and the results go to `<selection>_without-<ids>/`, so the selection's own are not
 overwritten. The tables (`*.csv`) stay the whole group's. It is a what-if, not an exclusion rule.
+
+The exclusion rules are `config.LAB_RULES` (the letters-count companion's proposals, adopted 2026-12-01), and
+every run applies them: whoever falls on the wrong side of one is taken out as `--without` takes participants
+out, but the folder keeps the selection's name. Each bounds one per-participant measure (`lab.rule_measures`):
+`counts`, at least .85 of the main task's counts right; `scale`, at least .02 of the ratings off the scale's two
+ends; `letters`, at most 2.5 points higher on average under the same letter on both images; `gaze`, at least .80
+of the trials with fixation verified, over the recordings whose tracker passes its drift check and click test;
+`unseen`, at least .90 of the counts right over the other recordings; `note`, nothing recorded in the
+experimenter's item on deviations and malfunctions. `None` switches a rule off. A rule the task has nothing to
+read for (the dot: `counts`, `letters`, `unseen`) judges nobody. The gaze rules read the eye-tracking screening of
+the task's participants (in `../eyetracker_analysis`: `python main.py --pool <LAB_RUNS_DIR> --task <task>`, written
+to `../eyetracker_analysis_results/pool_wet_runs_<task>/`). Build it again after each new batch, or switch both
+gaze rules off: without it, the run stops. `rules.csv` holds every measure and the rules that took each
+participant out, and the summary opens with each rule's catch.
 
 Scores the lab experiment's participants the way the web pilot was scored,
 with the pilot as yardstick (so run the default `python run.py` once first:
@@ -147,7 +162,7 @@ joined by `+`): `summary.md` (also printed), `participants.csv`,
 `trial_relations.csv`, `conditional_agreement.csv`, `subset_contrasts.csv`,
 `response_times.csv`, `practice.csv`, `blocks.csv`, `group_contrasts.csv`,
 `rating_shifts.csv`, `participant_relations.csv` and `diagrams/*.png`
-(figure 13 gathers the panels of a one-page summary, figure 15 is the noise ceiling). Caches shared by every selection sit in
+(figure 13 gathers the panels of a one-page summary, figure 15 is the noise ceiling, figure 16 the end questionnaire). Caches shared by every selection sit in
 `lab_analysis_results/data/`.
 
 What it reports:
@@ -199,7 +214,18 @@ What it reports:
   correlation of the two images' RGB histograms, `lab.colour_similarity`): a
   crude check of the "I went by colour" strategy participants report.
 - **Trial 201**: who said they noticed something and who picked the altered
-  image. Typed answers and the experimenter's notes are never read in.
+  image, and, where the run split the trial by serial, which arm a
+  participant was in (`trial 201 arm`). Typed answers and the experimenter's
+  notes are never read in.
+- **The end questionnaire** (runs since 2026-11-26; `lab.load_debrief`): its
+  fixed-choice answers only, read from the participant file's
+  `notes.debrief` -- how much the rating relied on colours, shapes and
+  layout, objects and meaning (1-5), how hard the second task and the rating
+  were, which got more attention, and its two yes/no answers. They join the
+  participants table, the summary counts them, figure 16 draws them, and
+  `lab.DEBRIEF_RELATIONS` sets what was said against what the ratings did.
+  The typed answers stay unread. A selection without the questionnaire gets
+  no column, no section and a figure that says so.
 - **What moves the rating besides the pair** (`lab.rating_shifts`). The
   pilot's letters leaked into the rating: a pair was rated about a point
   higher when its two images carried the same letter. The run asks the same

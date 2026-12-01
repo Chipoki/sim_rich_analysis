@@ -149,11 +149,26 @@ embeddings.py → distances.py         ↗
   the same computation for the others (`None` when nobody is named), and a figure draws it, dashed (`DASH`,
   `REST_LINE`, `_tick`), only when it is there. **A run that takes nobody out must draw exactly what it drew**:
   the first-look companion's one-page summary draws its panels with `rest=None` and has no room for more.
+  Every key entry and tick label of that group grows with each name taken out: their layout is tested with two
+  (`test_names_and_notes_keep_clear_of_what_they_stand_beside`), so check a third by eye.
+  **The exclusion rules (`config.LAB_RULES`, `lab.RULES`) are applied in `lab_run.run`, never in `compute`**: the
+  write-ups' builders call `compute(runs)` for the whole group and must stay byte-reproducible. Each rule reads
+  one column of `lab.rule_measures`, and `lab.Task.rules` names those a task can be judged by. `None` switches a
+  rule off; 0 would not, since `letters` is an "at most". The gaze rules read eyetracker_analysis's pool
+  screening (`lab.gaze_by_trial`), which is refused when it lacks a participant, gives one another run, or
+  reads the drift and click rules otherwise than `config.LAB_CLICK_TEST_MINIMUM`. The experimenter's item is read
+  only for whether it says anything (`lab.experimenter_note`), never for what it says. The `lab_env` fixture
+  switches every rule off, and a test of the rules switches them on.
   `lab_run.compute`
   returns every number as plain pandas/numpy; the figures (`lab_run.FIGURES`) and `summary` only draw from it, and
   the write-up in `../supplamentary/lab_first_look/` is built from the same call. Participant-level inputs and
   outputs (run folders, the optional labels CSV, `participants.csv`) live outside this repo, and the participant
-  files' free-text `notes`, which can name the participant, are never read into a table. **A participant is
+  files' free-text `notes`, which can name the participant, are never read into a table; of the end questionnaire
+  they hold since 2026-11-26, `lab.load_debrief` reads the fixed-choice answers alone (four 1-5 reliance scales, two
+  difficulty scales, which task got more attention, two yes/no), joined to the participants table, set against
+  what the ratings did (`lab.DEBRIEF_RELATIONS`) and drawn as figure 16; a selection without one adds no column
+  and must draw exactly what it drew. `lab.load_surprise` adds `trial 201 arm` only where a run split the trial.
+  **A participant is
   `S<k>`, not the folder's `P<serial>`**: the lab PC's serial starts over between batches (two batches both hold
   a P1), so `lab.participant_ids` numbers every completed run under `LAB_RUNS_DIR` by start time, and the labels
   CSV names a run by `batch` and `serial`. `lab.load_practice` scores each practice iteration
@@ -175,7 +190,7 @@ embeddings.py → distances.py         ↗
   values; the summary's panels are `lab_run.TAKEAWAY_PANELS`, each drawn on an axes it is given.
   **Everything that depends on which second task a run had is in `lab.TASKS`**, keyed by `lab.DOT`
   (`colour-change`) and `lab.LETTER_COUNT` (`letters-count`: the letters asked how many of a pair's two were the
-  block's target; prepared 2026-11-25, no run yet): the tables the module-level `RELATION_X`, `CONDITIONS`,
+  block's target; first run 2026-11-29): the tables the module-level `RELATION_X`, `CONDITIONS`,
   `SUBSET_CONTRASTS`, `RATING_SHIFTS` and `PARTICIPANT_RELATIONS` are for the dot, the columns they need
   (`add_columns`), the per-participant measures and the column of what the task showed on a trial (`load`). A
   trials table carries its `task` (`lab.task_of`), `clean` means the task answered right under either, and
@@ -183,7 +198,11 @@ embeddings.py → distances.py         ↗
   to `<selection>_<task>/`). `lab_run`'s task-specific labels are `TASK_MEASURES`, `CONDITION_TITLES`,
   `LOAD_SENTENCE`, `CLEAN_TITLE` and `PARTICIPANT_X`. The dot's names and numbers are unchanged by this: the
   nine participants' `values.json` is byte-identical before and after. The first-look companion's
-  `make_lab_assets.py` pins itself to the colour-change participants (`find_runs(task=lab.DOT)`).
+  `make_lab_assets.py` pins itself to the colour-change participants (`find_runs(task=lab.DOT)`); the
+  letters-count participants have a companion and one-pager of their own, `../supplamentary/lab_first_look_letters_count/`,
+  built the same way (`find_runs(task=lab.LETTER_COUNT)`, S13 also taken out, the nine set beside them). A label
+  that fits S1-S9 can overprint for S10-S19 (three characters), and one that fits the dot's names can for the
+  letters': `test_names_and_notes_keep_clear_of_what_they_stand_beside` holds the places found so far.
 
 - **`config.py`** — all paths, `LEVEL_FOLDERS` (degradation/desaturation level → stimulus subfolder name),
   `LAYERS`, `DEGRADATION_LEVELS` / `DESATURATION_LEVELS` groupings, exclusion thresholds, reliability/
